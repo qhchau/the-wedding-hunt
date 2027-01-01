@@ -169,7 +169,6 @@ OTHER DEALINGS IN THE FONT SOFTWARE.
 #progress{height:100%;background:linear-gradient(#f9fa97 30%,#b2da50 30%);transform-origin:left}
 .urgent .track #progress{background:#ff3e57}.urgent .digits{filter:hue-rotate(-40deg) saturate(2.2)}
 .urgent .digits img{animation:pop 1s steps(5) infinite}
-.ready{height:16cqw;object-fit:contain;animation:boom .3s steps(6)}
 .end{height:11cqw;animation:boom .36s steps(6)}.endcopy{font-size:2.2cqw}
 .winScene{justify-content:flex-start;top:7%;gap:1.4cqh}.trophy{height:18cqh;animation:float 1.5s steps(4) infinite alternate;filter:drop-shadow(0 .46cqw #59254344)}
 .winScene .head{height:18.4cqh}.winScene .badg{font-size:1.54cqw}.winScene .actions{min-height:0}
@@ -439,14 +438,48 @@ const Sound=(()=>{
  8:[155,55,[0,5,8,7],'0047-8-7474-0204','square',.64,true],
  victory:[139,60,[0,7,9,5],'047-777-89A-7-4-','square',.7]
  };
+ const outputLevel=.9;
+ let retryNotice;
+ function active(){return !silent && ac?.state==='running'}
+ function syncIcon(){
+  if(active())clearTimeout(retryNotice);
+  toolsUI();
+ }
+ function needsTap(){
+  if(!silent&&!active()&&!document.hidden)notify('Bấm loa để bật âm thanh · Tap the speaker to enable audio');
+ }
  function unlock(){
- try{
- if(!ac){ac=new (window.AudioContext||window.webkitAudioContext)();master=ac.createGain();master.gain.value=silent?0:.58;master.connect(ac.destination);
- noise=ac.createBuffer(1,Math.floor(ac.sampleRate*.25),ac.sampleRate);
- let raw=noise.getChannelData(0);for(let i=0;i<raw.length;i++)raw[i]=(Math.random()*2-1)*(1-i/raw.length);
- let temp=track;track='off';if(temp!=='off')music(temp);
- }if(ac.state==='suspended')ac.resume().catch(()=>{});
- }catch{ac=null}
+  if(silent||active())return;
+  clearTimeout(retryNotice);
+  try{
+   if(!ac||ac.state==='closed'){
+    clearInterval(timer);
+    bus=master=noise=null;
+    try{if(navigator.audioSession)navigator.audioSession.type='playback'}catch{}
+    const AudioEngine=window.AudioContext||window.webkitAudioContext;
+    if(!AudioEngine)throw new Error('AudioContext unavailable');
+    ac=new AudioEngine();
+    master=ac.createGain();master.gain.value=outputLevel;master.connect(ac.destination);
+    noise=ac.createBuffer(1,Math.floor(ac.sampleRate*.25),ac.sampleRate);
+    const raw=noise.getChannelData(0);
+    for(let i=0;i<raw.length;i++)raw[i]=(Math.random()*2-1)*(1-i/raw.length);
+    ac.onstatechange=syncIcon;
+    const requested=track;track='off';
+    if(requested!=='off')music(requested);
+   }
+   if(ac.state!=='running'){
+    // Resume during the click itself, including after a phone or device interruption.
+    retryNotice=setTimeout(needsTap,1400);
+    ac.resume().then(syncIcon,()=>{clearTimeout(retryNotice);syncIcon();needsTap()});
+   }
+   syncIcon();
+  }catch(error){
+   clearInterval(timer);
+   if(ac){ac.onstatechange=null;try{ac.close().catch(()=>{})}catch{}}
+   ac=master=noise=bus=null;
+   syncIcon();
+   notify('Mở file bằng Chrome hoặc Safari để bật âm thanh.');
+  }
  }
  function note(t,m,d,vol,type='square',out=bus,bend=null){
  if(!ac||!out)return;
@@ -478,16 +511,27 @@ const Sound=(()=>{
  if(song===track)return;track=song;clearInterval(timer);if(!ac)return;
  if(bus){const prev=bus;prev.gain.setTargetAtTime(.00001,ac.currentTime,.047);setTimeout(()=>prev.disconnect(),450)}
  if(song==='off')return;
- bus=ac.createGain();bus.connect(master);bus.gain.value=.001;bus.gain.setTargetAtTime(.85,ac.currentTime,.08);seq=0;next=ac.currentTime+.03;pump();timer=setInterval(pump,48)
+ bus=ac.createGain();bus.connect(master);bus.gain.value=.001;bus.gain.setTargetAtTime(1.05,ac.currentTime,.06);seq=0;next=ac.currentTime+.03;pump();timer=setInterval(pump,48)
  }
  function fx(key){
  if(!ac)return;let t=ac.currentTime+.005;
  if(key==='tick'){note(t,74+(meter++%5),.063,.145,'triangle',master,85);note(t,3200,.04,.08,'noise',master);return}
- let [list,d,vol,wave]=({tap:[[67,74],.052,.1,'triangle'],ding:[[72,76,79,84,88,91],.086,.135,'square'],count:[[72],.19,.24,'sine'],go:[[79,84],.17,.21,'square'],warn:[[89],.112,.23,'sine'],end:[[79,76,72,67],.155,.205,'square']})[key];
+ let [list,d,vol,wave]=({tap:[[67,74],.052,.1,'triangle'],ding:[[72,76,79,84,88,91],.086,.135,'square'],warn:[[89],.112,.23,'sine'],end:[[79,76,72,67],.155,.205,'square']})[key];
  list.forEach((n,i)=>note(t+d*i,n,d*(i===list.length-1?2.6:1.25),vol,wave,master))
  }
- function silence(s){silent=s;if(master)master.gain.setTargetAtTime(s?.00001:.58,ac.currentTime,.025)}
- return {unlock,music,fx,silence}
+ function silence(s){
+  silent=s;
+  if(master&&ac.state!=='closed'){
+   const gain=master.gain,now=ac.currentTime;
+   gain.cancelScheduledValues(now);
+   gain.setTargetAtTime(s?0:outputLevel,now,.012);
+  }
+  syncIcon()
+ }
+ function recover(){if(ac&&!document.hidden&&!silent)unlock()}
+ document.addEventListener('visibilitychange',recover);
+ window.addEventListener('pageshow',recover);
+ return {unlock,music,fx,silence,active}
 })();
 </script><script>
 const Roster=(()=>{
@@ -539,8 +583,15 @@ if(typeof module!=='undefined')module.exports=Roster;
 const $=id=>document.getElementById(id),{icon,letter}=Pixel;
 const btn=(a,t,c='',inside='')=>'<button data-do="'+a+'" class="btn '+c+'" aria-label="'+t+'">'+inside+letter(t)+'</button>';
 function view(v,html,mark=''){document.body.dataset.view=v;$('stage').innerHTML=html;$('level').innerHTML=icon('heart').repeat(3)+(mark?letter(mark):'')}
-function toolsUI(){for(const [id,name,img] of [['full',document.fullscreenElement?'Exit full screen':'Full screen',document.fullscreenElement?'exit':'full'],['sound',muted?'Sound on':'Mute',muted?'mute':'sound']]){$(id).setAttribute('aria-label',name);$(id).innerHTML=icon(img)}}
-let muted=false;toolsUI();
+function toolsUI(){
+ const playing=Sound.active(),full=!!document.fullscreenElement;
+ for(const [id,name,img] of [['full',full?'Exit full screen':'Full screen',full?'exit':'full'],['sound',playing?'Mute':'Sound on',playing?'sound':'mute']]){
+  const b=$(id);
+  if(b.getAttribute('aria-label')===name)continue;
+  b.setAttribute('aria-label',name);b.title=name;b.innerHTML=icon(img)
+ }
+}
+toolsUI();
 function home(){view('home','<section id="home"><div class="ribbon">'+letter('HARRY')+icon('heart')+letter('JESS')+'</div><div id="logo">'+letter('WEDDING','gold')+letter('HUNT','lime')+['a','b','c','d'].map(c=>icon('star','star '+c)).join('')+'</div><div class="stats">'+letter('10 PLAYERS')+'<em></em>'+letter('9 ROUNDS')+'<em></em>'+letter('1 WINNER')+'</div><div class="actions">'+btn('start','START GAME')+'</div></section>')}
 home();
 const rounds=[
@@ -573,8 +624,13 @@ function sizeNames(){
  let a=document.querySelectorAll('.autofit');
  for(const el of a){if(el.scrollWidth>el.clientWidth&&el.clientWidth>0){let ratio=el.clientWidth/el.scrollWidth;el.style.fontSize=parseFloat(getComputedStyle(el).fontSize)*ratio*.97/$('game').clientWidth*100+'cqw'}}
 }
-function updateAudio(){toolsUI();Sound.silence(muted)}
-$('sound').onclick=()=>{Sound.unlock();muted=!muted;updateAudio();if(!muted){if(!state)Sound.music('welcome');Sound.fx('tap')}};
+$('sound').onclick=()=>{
+ // Before the first gesture the audio engine is idle, not playing.
+ if(Sound.active()){Sound.silence(true);return}
+ Sound.silence(false);Sound.unlock();
+ if(!state)Sound.music('welcome');
+ Sound.fx('tap')
+};
 $('full').onclick=async()=>{Sound.unlock();try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen();if(!state)Sound.music('welcome')}catch{notify('Dùng chế độ toàn màn hình của trình duyệt.')}};
 document.addEventListener('fullscreenchange',toolsUI);
 function change(mode){
@@ -620,16 +676,6 @@ function render(){
  const s=state,round='ROUND '+fmt(s.round+1),[item,vi,en,dur]=rounds[s.round],final=s.round===8;
  const mission='<div class="panel prompt '+(vi.length>36?'long':'')+'"><div class="art '+item+'">'+icon(item)+'</div><div class="copy">'+vi+'<small>'+en+'</small></div></div>';
  const show=(c)=>setView(final?'FINAL':round,c);
- const ready=()=>{
- let step=3;
- function count(){
-  show('<div class="readywrap">'+word(step?String(step):'GO!',step?'gold':'lime','ready')+'</div>'+mission);
-  Sound.fx(step?'count':'go');
-  if(step-- >0)timerId=setTimeout(count,850);
-  else timerId=setTimeout(()=>{s.remaining=dur*1000;change('running')},450)
- }
- count()
- };
  switch(s.mode){
  case 'pick':pickScreen();Sound.music('welcome');break;
  case 'lineup':
@@ -639,8 +685,7 @@ function render(){
  Sound.music(final?'final':'suspense');
  show(final?badge('FINAL SHOWDOWN')+word('1 VS 1','lime','mega')+'<div class="note">Hai người chơi cuối cùng</div>'+actions(btn('reveal','REVEAL')):badge('GET READY')+word(round,'gold','mega')+actions(btn('reveal','REVEAL')));break;
  case 'reveal':
- Sound.music('calm');show(word(final?'FINAL':round)+mission+badge(dur+' SEC')+actions(next('ready','START TIMER'),final?btn('win','VICTORY','plum slim'):''));break;
- case 'ready':Sound.music('off');ready();break;
+ Sound.music('calm');show(word(final?'FINAL':round)+mission+badge(dur+' SEC')+actions(next('begin','START TIMER'),final?btn('win','VICTORY','plum slim'):''));break;
  case 'paused':
  case 'running':{
  const pause=s.mode==='paused';Sound.music(pause?'off':s.round);
@@ -673,6 +718,7 @@ $('stage').addEventListener('click',e=>{
  case 'reroll':spin(true);break;
  case 'accept':if(state.seats.every(i=>i!=null))change('lineup');else {state.seat=state.seats.indexOf(null);change('pick');spin()}break;
  case 'seat':if(!Roster.canReplace(state)){notify('No more names available.');break}state.seat=Number(b.dataset.seat);change('pick');spin(true);break;
+ case 'begin':state.remaining=rounds[state.round][3]*1000;change('running');break;
  case 'pause':change(state.mode==='running'?'paused':'running');break;
  case 'more':state.remaining=Math.min(599000,state.remaining+15000);change(state.mode);break;
  case 'finish':change('over');break;
